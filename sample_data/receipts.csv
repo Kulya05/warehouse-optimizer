@@ -1,0 +1,4 @@
+receipt_id,supplier,articles,quantity,expected_date,actual_date,status
+RCP-001,Supplier A,12-34-56,200,2026-06-08,2026-06-09,late
+RCP-002,Supplier B,12-34-60,100,2026-06-09,2026-06-09,on_time
+RCP-003,Supplier C,12-34-61,80,2026-06-09,2026-06-09,on_time
