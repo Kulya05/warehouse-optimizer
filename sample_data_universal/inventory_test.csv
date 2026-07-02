@@ -1,0 +1,4 @@
+article_id,description,quantity,min_stock,location,last_updated
+12-34-56,Widget A,150,50,Zone-B-12,2026-06-09
+12-34-57,Widget B,3,50,Zone-A-04,2026-06-09
+12-34-58,Widget C,-5,20,Zone-C-01,2026-06-09

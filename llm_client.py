@@ -1,22 +1,16 @@
-"""Groq API integration for generating the final manager briefing."""
+"""Local Ollama integration for generating the final manager briefing."""
 
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 try:
-    from dotenv import load_dotenv
-except ImportError:  # Allows the local fallback to work before dependencies are installed.
-    load_dotenv = None
-
-try:
-    from groq import Groq
+    import httpx
 except ImportError:
-    Groq = None
+    httpx = None
 
-from config import GROQ_MODEL
+from config import OLLAMA_MODEL, OLLAMA_URL
 
 
 SYSTEM_PROMPT = """You are an Operations Analyst for a logistics operation.
@@ -24,45 +18,57 @@ Your job is to generate a concise daily briefing for the warehouse manager.
 
 Rules:
 - Be factual and data-driven. No filler phrases.
-- Use clear sections with emoji indicators
-- Always highlight critical issues FIRST
-- Recommend 2-3 specific actions at the end
-- If something is unclear or missing from data, say so explicitly
-- Keep the briefing under 300 words
-- Use numbers, not vague descriptions
+- Use clear sections with emoji indicators.
+- Always highlight critical issues first.
+- Recommend 2-3 specific actions at the end.
+- If something is unclear or missing from data, say so explicitly.
+- Keep the briefing under 300 words.
+- Use numbers, not vague descriptions.
+- Do not invent facts that are not present in the processed summary.
 """
 
 
-def generate_briefing_with_groq(summary: dict[str, Any]) -> str | None:
-    """Generate a briefing with Groq, returning None when API use is unavailable."""
-    if load_dotenv is not None:
-        load_dotenv()
+def check_ollama_status(model: str = OLLAMA_MODEL) -> bool:
+    """Return True when the local Ollama endpoint can answer a tiny request."""
+    if httpx is None:
+        return False
 
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key or Groq is None:
+    try:
+        response = httpx.post(
+            OLLAMA_URL,
+            json={"model": model, "prompt": "ok", "stream": False},
+            timeout=10.0,
+        )
+        return response.status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def generate_briefing_with_ollama(
+    summary: dict[str, Any],
+    model: str = OLLAMA_MODEL,
+) -> str | None:
+    """Generate a briefing locally with Ollama, returning None on failure."""
+    if httpx is None:
         return None
 
-    client = Groq(api_key=api_key)
     prompt = (
-        "Generate today's daily operations briefing from this processed operational "
-        f"summary only:\n{json.dumps(summary, indent=2, default=str)}"
+        f"{SYSTEM_PROMPT}\n\n"
+        "Generate today's daily operations briefing from this processed "
+        "operational summary only:\n"
+        f"{json.dumps(summary, indent=2, default=str)}"
     )
 
     try:
-        response = client.chat.completions.create(
-            model=GROQ_MODEL,
-            max_completion_tokens=700,
-            temperature=0.2,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
+        response = httpx.post(
+            OLLAMA_URL,
+            json={"model": model, "prompt": prompt, "stream": False},
+            timeout=120.0,
         )
-    except Exception as exc:
-        print(f"Groq API unavailable, using local briefing fallback: {exc}")
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        print(f"Ollama unavailable, using local briefing fallback: {exc}")
         return None
 
-    if not response.choices:
-        return None
-
-    return (response.choices[0].message.content or "").strip()
+    data = response.json()
+    return str(data.get("response", "")).strip() or None

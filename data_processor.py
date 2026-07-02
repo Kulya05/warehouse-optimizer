@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 import pandas as pd
 
+from column_detector import build_column_map, normalize_label
 
-def _records(dataframe: pd.DataFrame) -> list[dict[str, Any]]:
+
+STATUS_ALIASES = {
+    "delivered": {"delivered", "complete", "completed", "done", "deliveredok", "dostarczone"},
+    "pending": {"pending", "open", "waiting", "planned", "oczekuje", "wtrakcie"},
+    "delayed": {"delayed", "late", "blocked", "opoznione", "opóźnione", "затримано"},
+    "on_time": {"ontime", "on_time", "intime", "ok", "wczasie", "terminowo"},
+    "open": {"open", "active", "new", "otwarte", "відкрито"},
+    "high": {"high", "critical", "urgent", "wysoki", "krytyczny", "високий"},
+}
+
+
+def _clean_records(dataframe: pd.DataFrame) -> list[dict[str, Any]]:
     """Convert a DataFrame to JSON-friendly records."""
     if dataframe.empty:
         return []
@@ -20,23 +32,40 @@ def _records(dataframe: pd.DataFrame) -> list[dict[str, Any]]:
     return cleaned.fillna("").to_dict(orient="records")
 
 
-def _limited_records(dataframe: pd.DataFrame, limit: int) -> list[dict[str, Any]]:
-    """Return only the first records that are useful for a compact briefing."""
-    return _records(dataframe.head(limit))
+def _canonical_records(
+    dataframe: pd.DataFrame,
+    column_map: dict[str, str],
+    fields: Iterable[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Return compact records with canonical field names expected by reports."""
+    if dataframe.empty:
+        return []
+
+    existing_fields = [field for field in fields if field in column_map]
+    if not existing_fields:
+        return _clean_records(dataframe.head(limit))
+
+    renamed = dataframe.head(limit)[[column_map[field] for field in existing_fields]].copy()
+    renamed.columns = existing_fields
+    return _clean_records(renamed)
 
 
 def _as_number(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").fillna(0)
 
 
-def _status_equals(dataframe: pd.DataFrame, expected: str) -> pd.Series:
-    if "status" not in dataframe:
+def _status_mask(dataframe: pd.DataFrame, status_column: str | None, status_name: str) -> pd.Series:
+    if status_column is None:
         return pd.Series(False, index=dataframe.index)
-    return dataframe["status"].astype(str).str.lower().str.strip() == expected
+
+    accepted = STATUS_ALIASES.get(status_name, {status_name})
+    normalized = dataframe[status_column].astype(str).map(normalize_label)
+    return normalized.isin(accepted)
 
 
-def _date_column(dataframe: pd.DataFrame, column_name: str) -> pd.Series:
-    if column_name not in dataframe:
+def _date_series(dataframe: pd.DataFrame, column_name: str | None) -> pd.Series:
+    if column_name is None:
         return pd.Series(pd.NaT, index=dataframe.index)
     return pd.to_datetime(dataframe[column_name], errors="coerce")
 
@@ -55,6 +84,11 @@ def build_operational_summary(
         "missing_sources": [
             name for name, dataframe in tables.items() if dataframe.empty
         ],
+        "column_maps": {
+            name: build_column_map(dataframe)
+            for name, dataframe in tables.items()
+            if not dataframe.empty
+        },
         "critical_stock": [],
         "negative_stock": [],
         "delayed_shipments": [],
@@ -65,46 +99,83 @@ def build_operational_summary(
         "metrics": {},
     }
 
-    if not inventory.empty and {"quantity", "min_stock"}.issubset(inventory.columns):
+    inventory_map = build_column_map(inventory) if not inventory.empty else {}
+    quantity_col = inventory_map.get("quantity")
+    min_stock_col = inventory_map.get("min_stock")
+    if not inventory.empty and quantity_col:
         inventory = inventory.copy()
-        inventory["quantity"] = _as_number(inventory["quantity"])
-        inventory["min_stock"] = _as_number(inventory["min_stock"])
-        critical_stock = inventory[inventory["quantity"] < inventory["min_stock"]]
-        negative_stock = inventory[inventory["quantity"] < 0]
-        summary["critical_stock"] = _limited_records(critical_stock, record_limit)
-        summary["negative_stock"] = _limited_records(negative_stock, record_limit)
-        summary["issue_counts"]["critical_stock"] = int(len(critical_stock))
+        inventory[quantity_col] = _as_number(inventory[quantity_col])
+        negative_stock = inventory[inventory[quantity_col] < 0]
+        summary["negative_stock"] = _canonical_records(
+            negative_stock,
+            inventory_map,
+            ("article_id", "description", "quantity", "min_stock", "location"),
+            record_limit,
+        )
         summary["issue_counts"]["negative_stock"] = int(len(negative_stock))
 
+        if min_stock_col:
+            inventory[min_stock_col] = _as_number(inventory[min_stock_col])
+            critical_stock = inventory[inventory[quantity_col] < inventory[min_stock_col]]
+            summary["critical_stock"] = _canonical_records(
+                critical_stock,
+                inventory_map,
+                ("article_id", "description", "quantity", "min_stock", "location"),
+                record_limit,
+            )
+            summary["issue_counts"]["critical_stock"] = int(len(critical_stock))
+
+    shipment_map = build_column_map(shipments) if not shipments.empty else {}
+    shipment_status_col = shipment_map.get("status")
     if not shipments.empty:
         shipments = shipments.copy()
-        if "quantity" in shipments:
-            shipments["quantity"] = _as_number(shipments["quantity"])
-        delayed_shipments = shipments[_status_equals(shipments, "delayed")]
-        pending_shipments = shipments[_status_equals(shipments, "pending")]
-        summary["delayed_shipments"] = _limited_records(delayed_shipments, record_limit)
-        summary["pending_shipments"] = _limited_records(pending_shipments, record_limit)
+        quantity_col = shipment_map.get("quantity")
+        if quantity_col:
+            shipments[quantity_col] = _as_number(shipments[quantity_col])
+
+        delayed_shipments = shipments[_status_mask(shipments, shipment_status_col, "delayed")]
+        pending_shipments = shipments[_status_mask(shipments, shipment_status_col, "pending")]
+        shipment_fields = (
+            "shipment_id", "destination", "article_id", "quantity", "status", "departure_time"
+        )
+        summary["delayed_shipments"] = _canonical_records(
+            delayed_shipments, shipment_map, shipment_fields, record_limit
+        )
+        summary["pending_shipments"] = _canonical_records(
+            pending_shipments, shipment_map, shipment_fields, record_limit
+        )
         summary["issue_counts"]["delayed_shipments"] = int(len(delayed_shipments))
         summary["issue_counts"]["pending_shipments"] = int(len(pending_shipments))
 
+    receipt_map = build_column_map(receipts) if not receipts.empty else {}
     if not receipts.empty:
         receipts = receipts.copy()
-        if "quantity" in receipts:
-            receipts["quantity"] = _as_number(receipts["quantity"])
-        actual_date = _date_column(receipts, "actual_date")
-        expected_date = _date_column(receipts, "expected_date")
+        quantity_col = receipt_map.get("quantity")
+        if quantity_col:
+            receipts[quantity_col] = _as_number(receipts[quantity_col])
+
+        actual_date = _date_series(receipts, receipt_map.get("actual_date"))
+        expected_date = _date_series(receipts, receipt_map.get("expected_date"))
         late_receipts = receipts[actual_date > expected_date]
-        summary["late_receipts"] = _limited_records(late_receipts, record_limit)
+        summary["late_receipts"] = _canonical_records(
+            late_receipts,
+            receipt_map,
+            ("receipt_id", "supplier", "article_id", "quantity", "expected_date", "actual_date", "status"),
+            record_limit,
+        )
         summary["issue_counts"]["late_receipts"] = int(len(late_receipts))
 
-    if not incidents.empty and {"status", "priority"}.issubset(incidents.columns):
-        status_open = incidents["status"].astype(str).str.lower().str.strip() == "open"
-        priority_high = (
-            incidents["priority"].astype(str).str.lower().str.strip() == "high"
-        )
-        high_open_incidents = incidents[status_open & priority_high]
-        summary["high_open_incidents"] = _limited_records(
+    incident_map = build_column_map(incidents) if not incidents.empty else {}
+    if not incidents.empty:
+        status_col = incident_map.get("status")
+        priority_col = incident_map.get("priority")
+        open_mask = _status_mask(incidents, status_col, "open")
+        high_mask = _status_mask(incidents, priority_col, "high")
+        high_open_incidents = incidents[open_mask & high_mask]
+        summary["high_open_incidents"] = _canonical_records(
             high_open_incidents,
+            incident_map,
+            ("incident_id", "type", "description", "priority", "status", "location"),
             record_limit,
         )
         summary["issue_counts"]["high_open_incidents"] = int(len(high_open_incidents))
@@ -119,13 +190,15 @@ def build_operational_summary(
     ):
         summary["issue_counts"].setdefault(issue_name, 0)
 
-    summary["metrics"] = _calculate_metrics(shipments, receipts)
+    summary["metrics"] = _calculate_metrics(shipments, shipment_map, receipts, receipt_map)
     return summary
 
 
 def _calculate_metrics(
     shipments: pd.DataFrame,
+    shipment_map: dict[str, str],
     receipts: pd.DataFrame,
+    receipt_map: dict[str, str],
 ) -> dict[str, int]:
     shipped_quantity = 0
     received_quantity = 0
@@ -134,16 +207,20 @@ def _calculate_metrics(
     on_time_receipts = 0
 
     if not shipments.empty:
-        delivered_mask = _status_equals(shipments, "delivered")
-        if "quantity" in shipments:
-            shipped_quantity = int(_as_number(shipments.loc[delivered_mask, "quantity"]).sum())
+        status_col = shipment_map.get("status")
+        quantity_col = shipment_map.get("quantity")
+        delivered_mask = _status_mask(shipments, status_col, "delivered")
+        if quantity_col:
+            shipped_quantity = int(_as_number(shipments.loc[delivered_mask, quantity_col]).sum())
         delivered_shipments = int(delivered_mask.sum())
-        pending_shipments = int(_status_equals(shipments, "pending").sum())
+        pending_shipments = int(_status_mask(shipments, status_col, "pending").sum())
 
     if not receipts.empty:
-        on_time_mask = _status_equals(receipts, "on_time")
-        if "quantity" in receipts:
-            received_quantity = int(_as_number(receipts.loc[on_time_mask, "quantity"]).sum())
+        status_col = receipt_map.get("status")
+        quantity_col = receipt_map.get("quantity")
+        on_time_mask = _status_mask(receipts, status_col, "on_time")
+        if quantity_col:
+            received_quantity = int(_as_number(receipts.loc[on_time_mask, quantity_col]).sum())
         on_time_receipts = int(on_time_mask.sum())
 
     return {

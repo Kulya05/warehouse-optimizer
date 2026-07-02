@@ -8,7 +8,7 @@ from typing import Any
 
 
 def build_local_briefing(summary: dict[str, Any], briefing_date: date | None = None) -> str:
-    """Generate a deterministic briefing when Groq is not configured."""
+    """Generate a deterministic briefing when Ollama is not configured."""
     briefing_date = briefing_date or date.today()
     metrics = summary.get("metrics", {})
     counts = summary.get("issue_counts", {})

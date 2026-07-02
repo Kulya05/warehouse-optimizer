@@ -1,68 +1,72 @@
-# Daily Operations Briefing Generator
+# Warehouse Optimizer v2
 
-Python command-line tool that turns warehouse and logistics spreadsheets into a concise daily operations briefing. It reads CSV/XLSX inputs, detects operational risks, summarizes the data, and generates both plain-text and Markdown reports.
+Local-first Python tool for generating daily warehouse and logistics briefings from messy CSV/XLSX files.
 
-The project is designed to be easy to explain in a technical interview: each module has one responsibility, API keys stay outside the code, and the pipeline still works in offline demo mode.
+The project reads multiple spreadsheets, auto-detects file types and column names, finds operational issues with deterministic business rules, and generates a manager-ready report. It can use a local Ollama model for wording, but it always has an offline fallback report that does not require AI.
+
+## Why Local-First
+
+In corporate logistics environments, operational files can contain confidential stock, shipment, customer, supplier, and incident data. This version is designed so data does not need to leave the local machine:
+
+- Ollama runs locally at `http://localhost:11434`.
+- The app sends only a compact processed summary to the local model.
+- If Ollama is unavailable, the report is still generated deterministically without any LLM.
+- No external API key is required for the default flow.
+
+Ollama itself is free to install and many local models are free to run, subject to their licenses. The practical cost is hardware, RAM/VRAM, disk space, and electricity. Paid alternatives are only needed if you choose a hosted GPU/API provider or a paid enterprise model. The safest no-cost fallback is the built-in deterministic report generator.
 
 ## Features
 
-- Reads CSV files with automatic delimiter detection.
-- Reads XLSX workbooks through `pandas` and `openpyxl`.
-- Detects negative stock, low stock, delayed shipments, late receipts, pending shipments, and high-priority open incidents.
-- Computes daily metrics such as delivered shipments, on-time receipts, shipped units, and received units.
-- Sends only a compact processed summary to Groq, never full raw spreadsheets.
-- Limits detailed issue examples for large files while preserving full issue counts.
-- Falls back to a deterministic local report when Groq is not installed or `GROQ_API_KEY` is missing.
-- Writes reports to `output/` as `briefing_YYYY-MM-DD.txt` and `briefing_YYYY-MM-DD.md`.
+- Multi-file CSV/XLSX reading.
+- Automatic CSV delimiter detection.
+- Automatic file type detection: inventory, shipments, receipts, incidents.
+- Flexible column detection with aliases such as `quantity`, `Qty`, `Ilość`, `stock`, `SKU`, `Artykuł`, `status`, `stan`.
+- Graceful handling when optional files or columns are missing.
+- Rule-based issue detection before any AI generation.
+- Local Ollama generation with offline fallback.
+- Streamlit UI with upload, file type override, metrics, report preview, and download.
+- CLI mode for repeatable demos and batch runs.
 
 ## Architecture
 
 ```text
-CSV/XLSX input files
-        |
-        v
-file_reader.py          loads files safely into DataFrames
-        |
-        v
-data_processor.py       detects issues and builds compact summary
-        |
-        v
-llm_client.py           optionally generates briefing with Groq
-        |
-        v
-report_generator.py     writes TXT and Markdown output
+CSV/XLSX files
+    |
+    v
+file_reader.py          reads files and groups detected file types
+    |
+    v
+column_detector.py      maps messy column names to canonical fields
+    |
+    v
+data_processor.py       applies business rules and creates compact summary
+    |
+    v
+llm_client.py           optionally asks local Ollama to write the briefing
+    |
+    v
+report_generator.py     deterministic TXT/Markdown report output
 ```
 
 ## Project Structure
 
 ```text
 operations_briefing/
+├── app.py
 ├── main.py
 ├── config.py
+├── column_detector.py
 ├── file_reader.py
 ├── data_processor.py
 ├── llm_client.py
 ├── report_generator.py
 ├── sample_data/
+├── sample_data_universal/
 ├── sample_data_large/
 ├── output/
 ├── requirements.txt
-├── .env.example
-└── .gitignore
+└── README.md
 ```
-
-## Input Files
-
-The tool expects these dataset names in the selected data folder:
-
-| Dataset | Supported file names | Purpose |
-| --- | --- | --- |
-| Inventory | `inventory.csv` or `inventory.xlsx` | Current stock, minimum stock, warehouse location |
-| Shipments | `shipments.csv` or `shipments.xlsx` | Outbound shipments and delivery status |
-| Receipts | `receipts.csv` or `receipts.xlsx` | Inbound supplier receipts |
-| Incidents | `incidents.csv` or `incidents.xlsx` | Operational issues and priorities |
-
-If both CSV and XLSX exist for the same dataset, CSV is preferred. Missing files are logged and treated as empty inputs, so the pipeline can still produce a briefing.
 
 ## Setup
 
@@ -73,81 +77,104 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create a local `.env` file for Groq:
+Optional `.env`:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Then set your key:
-
 ```text
-GROQ_API_KEY=your_key_here
+OLLAMA_MODEL=llama3.2
+OLLAMA_URL=http://localhost:11434/api/generate
 ```
 
-`.env` is ignored by Git.
+## Ollama Setup
 
-## Run
-
-Generate a briefing with Groq when `GROQ_API_KEY` is available:
+Install Ollama from `https://ollama.com`, then pull a local model:
 
 ```powershell
-python main.py
+ollama pull llama3.2
 ```
 
-Run in offline demo mode:
+Alternative:
 
 ```powershell
-python main.py --no-groq
+ollama pull mistral
 ```
 
-Run against the large XLSX sample set:
+## Run CLI
+
+Offline deterministic report:
 
 ```powershell
-python main.py --no-groq --data-dir sample_data_large --record-limit 5
+python main.py --no-ollama --data-dir sample_data_universal
+```
+
+Local AI report with Ollama:
+
+```powershell
+python main.py --data-dir sample_data_universal
+```
+
+Large XLSX demo:
+
+```powershell
+python main.py --no-ollama --data-dir sample_data_large --record-limit 5
 ```
 
 Useful options:
 
 ```text
---data-dir       Folder containing input files. Defaults to sample_data.
---record-limit   Maximum detailed examples per issue type. Defaults to 10.
---no-groq        Skip Groq and use the local report generator.
+--data-dir        Folder containing CSV/XLSX files.
+--record-limit    Maximum detailed examples per issue type.
+--no-ollama       Skip local AI and use deterministic fallback.
+--ollama-model    Local Ollama model name. Defaults to llama3.2.
 ```
 
-## Large File Check
+## Run Streamlit UI
 
-The included `sample_data_large/` dataset contains:
+```powershell
+streamlit run app.py
+```
 
-- `inventory.xlsx`: 25,000 rows
-- `shipments.xlsx`: 50,000 rows
-- `receipts.xlsx`: 35,000 rows
-- `incidents.xlsx`: 12,000 rows
+The UI allows uploading several files at once, reviewing detected file types, correcting them manually, generating a report, and downloading the final Markdown file.
 
-On the local test run, loading and processing 122,000 rows took about 17 seconds. Spreadsheet loading is the slow part; issue detection itself took under a second. For larger production files, the next optimization would be streaming XLSX reads or replacing spreadsheet input with CSV/parquet exports.
+## Business Rules
 
-## Output
+The deterministic processor detects:
 
-Reports are saved in `output/`:
+- Negative stock: `quantity < 0`
+- Low stock: `quantity < min_stock`
+- Delayed shipments: status similar to `delayed`
+- Pending shipments: status similar to `pending`
+- Late receipts: `actual_date > expected_date`
+- Critical incidents: open status and high priority
+
+It also calculates:
+
+- delivered shipments
+- pending shipments
+- on-time receipts
+- units shipped
+- units received
+
+## Demo Data
+
+`sample_data_universal/` contains files with mixed schemas:
+
+- standard English columns
+- Polish columns such as `Artykuł`, `Ilość`, `Minimum`, `Lokalizacja`
+- abbreviated columns such as `SKU`, `Qty`
+- mixed CSV and XLSX formats
+
+This is the main demo folder for proving that the tool is no longer tied to one exact spreadsheet format.
+
+## Presentation Summary
+
+The key design choice is separating deterministic analysis from AI wording:
 
 ```text
-output/
-├── briefing_YYYY-MM-DD.txt
-└── briefing_YYYY-MM-DD.md
+Spreadsheets -> business rules -> compact summary -> local Ollama wording -> report
 ```
 
-The generated briefing prioritizes critical issues, then attention items, completed work, pending work, and recommended actions.
-
-## Security Notes
-
-- Do not commit `.env`.
-- Store API keys only in environment variables or `.env`.
-- The Groq request receives only compact summary data, not entire spreadsheets.
-- `output/`, `.venv/`, and Python caches are ignored by Git.
-
-## Interview Talking Points
-
-- The code separates I/O, processing, LLM integration, and report generation.
-- The processor catches business problems before the LLM, which makes the output more reliable and cheaper to generate.
-- The fallback report makes the project demonstrable without external services.
-- Large file handling is controlled by summary limits: counts remain accurate, but prompts stay small.
+The AI does not discover facts from raw spreadsheets. Python finds the operational issues first. The local model only turns those findings into a concise manager briefing.
