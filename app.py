@@ -12,7 +12,7 @@ from config import DATASET_NAMES, DEFAULT_RECORD_LIMIT, OLLAMA_MODEL
 from data_processor import build_operational_summary
 from file_reader import read_table
 from llm_client import check_ollama_status, generate_briefing_with_ollama
-from report_generator import build_local_briefing
+from report_generator import build_local_briefing, to_markdown
 
 
 FILE_TYPE_OPTIONS = [*DATASET_NAMES, "unknown"]
@@ -97,10 +97,11 @@ def main() -> None:
                 if briefing is None:
                     briefing = build_local_briefing(summary)
 
-            st.markdown(briefing)
+            briefing_markdown = to_markdown(briefing)
+            st.markdown(briefing_markdown)
             st.download_button(
                 "Download Markdown",
-                data=briefing,
+                data=briefing_markdown,
                 file_name=f"briefing_{date.today():%Y-%m-%d}.md",
                 mime="text/markdown",
             )

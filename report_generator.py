@@ -139,7 +139,7 @@ def save_briefing(briefing: str, output_dir: Path, briefing_date: date | None = 
     md_path = output_dir / f"briefing_{briefing_date:%Y-%m-%d}.md"
 
     txt_path.write_text(briefing, encoding="utf-8")
-    md_path.write_text(_to_markdown(briefing), encoding="utf-8")
+    md_path.write_text(to_markdown(briefing), encoding="utf-8")
     return txt_path, md_path
 
 
@@ -189,7 +189,8 @@ def _overflow_notes(sections: list[tuple[str, int, list[dict[str, Any]]]]) -> li
     return notes
 
 
-def _to_markdown(briefing: str) -> str:
+def to_markdown(briefing: str) -> str:
+    """Convert the plain text briefing to Streamlit/GitHub-friendly Markdown."""
     markdown_lines = []
     section_titles = {
         "🔴 CRITICAL",
@@ -204,6 +205,8 @@ def _to_markdown(briefing: str) -> str:
             markdown_lines.append(f"# {line}")
         elif any(line.startswith(title) for title in section_titles):
             markdown_lines.append(f"## {line}")
+        elif line.startswith("• "):
+            markdown_lines.append(f"- {line[2:]}")
         else:
             markdown_lines.append(line)
 
