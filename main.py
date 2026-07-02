@@ -9,8 +9,9 @@ from datetime import date
 from pathlib import Path
 
 from config import DATA_DIR, DEFAULT_RECORD_LIMIT, OUTPUT_DIR, OLLAMA_MODEL
-from data_processor import build_operational_summary
+from data_processor import build_issue_records, build_operational_summary
 from file_reader import load_tables_from_directory
+from issue_exporter import export_issue_records
 from llm_client import generate_briefing_with_ollama
 from report_generator import build_local_briefing, save_briefing
 
@@ -20,10 +21,11 @@ def run(
     use_ollama: bool = True,
     record_limit: int = DEFAULT_RECORD_LIMIT,
     ollama_model: str = OLLAMA_MODEL,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     """Load inputs, analyze the data, generate the briefing, and save outputs."""
     tables, _metadata = load_tables_from_directory(data_dir)
     summary = build_operational_summary(tables, record_limit=record_limit)
+    issue_records = build_issue_records(tables)
 
     briefing = (
         generate_briefing_with_ollama(summary, model=ollama_model)
@@ -34,7 +36,8 @@ def run(
         briefing = build_local_briefing(summary, briefing_date=date.today())
 
     txt_path, md_path = save_briefing(briefing, OUTPUT_DIR, briefing_date=date.today())
-    return str(txt_path), str(md_path)
+    issue_path = export_issue_records(issue_records, OUTPUT_DIR, report_date=date.today())
+    return str(txt_path), str(md_path), str(issue_path)
 
 
 def parse_args() -> argparse.Namespace:
@@ -67,7 +70,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     args = parse_args()
-    txt_path, md_path = run(
+    txt_path, md_path, issue_path = run(
         data_dir=args.data_dir,
         use_ollama=not args.no_ollama,
         record_limit=args.record_limit,
@@ -76,6 +79,7 @@ def main() -> None:
     print("Briefing generated:")
     print(f"- {txt_path}")
     print(f"- {md_path}")
+    print(f"- {issue_path}")
 
 
 if __name__ == "__main__":

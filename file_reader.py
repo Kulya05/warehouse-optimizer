@@ -49,6 +49,8 @@ def read_table(source: Path | BinaryIO, filename: str | None = None) -> pd.DataF
         str(column).strip()
         for column in dataframe.columns
     ]
+    dataframe["_source_file"] = Path(source_name).name
+    dataframe["_source_row"] = range(2, len(dataframe) + 2)
     logger.info("Loaded %s rows from %s", len(dataframe), Path(source_name).name)
     return dataframe
 

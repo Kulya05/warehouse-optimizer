@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 from datetime import date
+from io import BytesIO
 
 import pandas as pd
 import streamlit as st
 
 from column_detector import canonicalize_columns, detect_file_type
 from config import DATASET_NAMES, DEFAULT_RECORD_LIMIT, OLLAMA_MODEL
-from data_processor import build_operational_summary
+from data_processor import build_issue_records, build_operational_summary
 from file_reader import read_table
+from issue_exporter import (
+    export_issue_records_to_excel,
+    issue_preview_dataframe,
+    issue_records_to_dataframe,
+)
 from llm_client import check_ollama_status, generate_briefing_with_ollama
 from report_generator import build_local_briefing, to_markdown
 
@@ -75,6 +81,8 @@ def main() -> None:
 
         tables = _combine_tables(grouped_frames)
         summary = build_operational_summary(tables, record_limit=int(record_limit))
+        issue_records = build_issue_records(tables)
+        issue_preview = issue_preview_dataframe(issue_records, int(record_limit))
         counts = summary["issue_counts"]
 
         critical_count = (
@@ -88,6 +96,41 @@ def main() -> None:
         col2.metric("Critical issues", critical_count)
         col3.metric("Delayed shipments", counts.get("delayed_shipments", 0))
         col4.metric("Rows processed", total_rows)
+
+        st.subheader("Detailed issue preview")
+        if issue_preview.empty:
+            st.info("No issues detected in the uploaded files.")
+        else:
+            st.dataframe(
+                issue_preview[
+                    [
+                        "severity",
+                        "issue_type",
+                        "source_file",
+                        "source_row",
+                        "entity_id",
+                        "message",
+                        "recommended_action",
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            all_issues_df = issue_records_to_dataframe(issue_records)
+            st.caption(
+                f"Showing up to {int(record_limit)} records per issue type. "
+                f"Full issue list contains {len(all_issues_df)} rows."
+            )
+
+            issue_export = BytesIO()
+            export_issue_records_to_excel(issue_records, issue_export)
+            st.download_button(
+                "Download full issue list (XLSX)",
+                data=issue_export.getvalue(),
+                file_name=f"issues_{date.today():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
 
         if st.button("Generate briefing", type="primary"):
             with st.spinner("Processing data..."):

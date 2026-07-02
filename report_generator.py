@@ -25,6 +25,7 @@ def build_local_briefing(summary: dict[str, Any], briefing_date: date | None = N
         critical_lines.append(
             f"• Article {item.get('article_id')}: negative stock "
             f"({item.get('quantity')} units) in {item.get('location')}"
+            f"{_source_suffix(item)}"
         )
     negative_articles = {
         negative.get("article_id") for negative in summary.get("negative_stock", [])
@@ -35,11 +36,12 @@ def build_local_briefing(summary: dict[str, Any], briefing_date: date | None = N
         critical_lines.append(
             f"• Article {item.get('article_id')}: stock at {item.get('quantity')} "
             f"units (minimum: {item.get('min_stock')}) in {item.get('location')}"
+            f"{_source_suffix(item)}"
         )
     for item in summary.get("high_open_incidents", []):
         critical_lines.append(
             f"• Incident {item.get('incident_id')}: {item.get('description')} "
-            f"({item.get('priority')} priority)"
+            f"({item.get('priority')} priority){_source_suffix(item)}"
         )
 
     lines.extend(critical_lines or ["• No critical issues detected."])
@@ -61,11 +63,13 @@ def build_local_briefing(summary: dict[str, Any], briefing_date: date | None = N
     attention_lines = []
     for item in summary.get("delayed_shipments", []):
         attention_lines.append(
-            f"• Shipment {item.get('shipment_id')} to {item.get('destination')}: DELAYED"
+            f"• Shipment {item.get('shipment_id')} to {item.get('destination')}: "
+            f"DELAYED{_source_suffix(item)}"
         )
     for item in summary.get("late_receipts", []):
         attention_lines.append(
-            f"• Receipt {item.get('receipt_id')} from {item.get('supplier')}: arrived late"
+            f"• Receipt {item.get('receipt_id')} from {item.get('supplier')}: "
+            f"arrived late{_source_suffix(item)}"
         )
     for source in summary.get("missing_sources", []):
         attention_lines.append(f"• Missing or empty data source: {source}")
@@ -110,6 +114,7 @@ def build_local_briefing(summary: dict[str, Any], briefing_date: date | None = N
             lines.append(
                 f"• {item.get('shipment_id')} to {item.get('destination')}: "
                 f"departure {item.get('departure_time')} - confirm loading"
+                f"{_source_suffix(item)}"
             )
     else:
         lines.append("• No pending shipments in the loaded data.")
@@ -178,6 +183,14 @@ def _recommended_actions(summary: dict[str, Any]) -> list[str]:
         actions.append("1. Continue monitoring stock, shipments, and receipts.")
 
     return actions[:3]
+
+
+def _source_suffix(item: dict[str, Any]) -> str:
+    source_file = item.get("_source_file")
+    source_row = item.get("_source_row")
+    if source_file and source_row:
+        return f" [source: {source_file}, row {source_row}]"
+    return ""
 
 
 def _overflow_notes(sections: list[tuple[str, int, list[dict[str, Any]]]]) -> list[str]:

@@ -42,12 +42,21 @@ def _canonical_records(
     if dataframe.empty:
         return []
 
-    existing_fields = [field for field in fields if field in column_map]
-    if not existing_fields:
+    selected_columns: list[str] = []
+    output_fields: list[str] = []
+    for field in fields:
+        if field in column_map:
+            selected_columns.append(column_map[field])
+            output_fields.append(field)
+        elif field in dataframe.columns:
+            selected_columns.append(field)
+            output_fields.append(field)
+
+    if not selected_columns:
         return _clean_records(dataframe.head(limit))
 
-    renamed = dataframe.head(limit)[[column_map[field] for field in existing_fields]].copy()
-    renamed.columns = existing_fields
+    renamed = dataframe.head(limit)[selected_columns].copy()
+    renamed.columns = output_fields
     return _clean_records(renamed)
 
 
@@ -109,18 +118,21 @@ def build_operational_summary(
         summary["negative_stock"] = _canonical_records(
             negative_stock,
             inventory_map,
-            ("article_id", "description", "quantity", "min_stock", "location"),
+            ("_source_file", "_source_row", "article_id", "description", "quantity", "min_stock", "location"),
             record_limit,
         )
         summary["issue_counts"]["negative_stock"] = int(len(negative_stock))
 
         if min_stock_col:
             inventory[min_stock_col] = _as_number(inventory[min_stock_col])
-            critical_stock = inventory[inventory[quantity_col] < inventory[min_stock_col]]
+            critical_stock = inventory[
+                (inventory[quantity_col] >= 0)
+                & (inventory[quantity_col] < inventory[min_stock_col])
+            ]
             summary["critical_stock"] = _canonical_records(
                 critical_stock,
                 inventory_map,
-                ("article_id", "description", "quantity", "min_stock", "location"),
+                ("_source_file", "_source_row", "article_id", "description", "quantity", "min_stock", "location"),
                 record_limit,
             )
             summary["issue_counts"]["critical_stock"] = int(len(critical_stock))
@@ -136,7 +148,8 @@ def build_operational_summary(
         delayed_shipments = shipments[_status_mask(shipments, shipment_status_col, "delayed")]
         pending_shipments = shipments[_status_mask(shipments, shipment_status_col, "pending")]
         shipment_fields = (
-            "shipment_id", "destination", "article_id", "quantity", "status", "departure_time"
+            "_source_file", "_source_row", "shipment_id", "destination", "article_id",
+            "quantity", "status", "departure_time"
         )
         summary["delayed_shipments"] = _canonical_records(
             delayed_shipments, shipment_map, shipment_fields, record_limit
@@ -160,7 +173,10 @@ def build_operational_summary(
         summary["late_receipts"] = _canonical_records(
             late_receipts,
             receipt_map,
-            ("receipt_id", "supplier", "article_id", "quantity", "expected_date", "actual_date", "status"),
+            (
+                "_source_file", "_source_row", "receipt_id", "supplier", "article_id",
+                "quantity", "expected_date", "actual_date", "status"
+            ),
             record_limit,
         )
         summary["issue_counts"]["late_receipts"] = int(len(late_receipts))
@@ -175,7 +191,7 @@ def build_operational_summary(
         summary["high_open_incidents"] = _canonical_records(
             high_open_incidents,
             incident_map,
-            ("incident_id", "type", "description", "priority", "status", "location"),
+            ("_source_file", "_source_row", "incident_id", "type", "description", "priority", "status", "location"),
             record_limit,
         )
         summary["issue_counts"]["high_open_incidents"] = int(len(high_open_incidents))
@@ -192,6 +208,208 @@ def build_operational_summary(
 
     summary["metrics"] = _calculate_metrics(shipments, shipment_map, receipts, receipt_map)
     return summary
+
+
+def build_issue_records(tables: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
+    """Build a full deterministic issue list with source location and action."""
+    issues: list[dict[str, Any]] = []
+
+    inventory = tables.get("inventory", pd.DataFrame())
+    inventory_map = build_column_map(inventory) if not inventory.empty else {}
+    quantity_col = inventory_map.get("quantity")
+    min_stock_col = inventory_map.get("min_stock")
+    if not inventory.empty and quantity_col:
+        inventory = inventory.copy()
+        inventory[quantity_col] = _as_number(inventory[quantity_col])
+        if min_stock_col:
+            inventory[min_stock_col] = _as_number(inventory[min_stock_col])
+
+        for _, row in inventory[inventory[quantity_col] < 0].iterrows():
+            article = _field_value(row, inventory_map, "article_id")
+            issues.append(
+                _issue_record(
+                    issue_type="negative_stock",
+                    severity="critical",
+                    dataset="inventory",
+                    row=row,
+                    column_map=inventory_map,
+                    entity_id=article,
+                    message=(
+                        f"Article {article} has negative stock "
+                        f"({_field_value(row, inventory_map, 'quantity')} units)."
+                    ),
+                    recommended_action=(
+                        f"Verify stock movements and data entry for article {article}."
+                    ),
+                )
+            )
+
+        if min_stock_col:
+            low_stock = inventory[
+                (inventory[quantity_col] >= 0)
+                & (inventory[quantity_col] < inventory[min_stock_col])
+            ]
+            for _, row in low_stock.iterrows():
+                article = _field_value(row, inventory_map, "article_id")
+                issues.append(
+                    _issue_record(
+                        issue_type="critical_stock",
+                        severity="high",
+                        dataset="inventory",
+                        row=row,
+                        column_map=inventory_map,
+                        entity_id=article,
+                        message=(
+                            f"Article {article} is below minimum stock "
+                            f"({_field_value(row, inventory_map, 'quantity')} < "
+                            f"{_field_value(row, inventory_map, 'min_stock')})."
+                        ),
+                        recommended_action=(
+                            f"Create or review replenishment order for article {article}."
+                        ),
+                    )
+                )
+
+    shipments = tables.get("shipments", pd.DataFrame())
+    shipment_map = build_column_map(shipments) if not shipments.empty else {}
+    shipment_status_col = shipment_map.get("status")
+    if not shipments.empty:
+        delayed = shipments[_status_mask(shipments, shipment_status_col, "delayed")]
+        for _, row in delayed.iterrows():
+            shipment_id = _field_value(row, shipment_map, "shipment_id")
+            destination = _field_value(row, shipment_map, "destination")
+            issues.append(
+                _issue_record(
+                    issue_type="delayed_shipment",
+                    severity="high",
+                    dataset="shipments",
+                    row=row,
+                    column_map=shipment_map,
+                    entity_id=shipment_id,
+                    message=f"Shipment {shipment_id} to {destination} is delayed.",
+                    recommended_action=(
+                        f"Check dispatch status and notify customer for shipment {shipment_id}."
+                    ),
+                )
+            )
+
+        pending = shipments[_status_mask(shipments, shipment_status_col, "pending")]
+        for _, row in pending.iterrows():
+            shipment_id = _field_value(row, shipment_map, "shipment_id")
+            issues.append(
+                _issue_record(
+                    issue_type="pending_shipment",
+                    severity="medium",
+                    dataset="shipments",
+                    row=row,
+                    column_map=shipment_map,
+                    entity_id=shipment_id,
+                    message=f"Shipment {shipment_id} is still pending.",
+                    recommended_action=f"Confirm loading and planned departure for {shipment_id}.",
+                )
+            )
+
+    receipts = tables.get("receipts", pd.DataFrame())
+    receipt_map = build_column_map(receipts) if not receipts.empty else {}
+    if not receipts.empty:
+        actual_date = _date_series(receipts, receipt_map.get("actual_date"))
+        expected_date = _date_series(receipts, receipt_map.get("expected_date"))
+        late_receipts = receipts[actual_date > expected_date]
+        for _, row in late_receipts.iterrows():
+            receipt_id = _field_value(row, receipt_map, "receipt_id")
+            supplier = _field_value(row, receipt_map, "supplier")
+            issues.append(
+                _issue_record(
+                    issue_type="late_receipt",
+                    severity="medium",
+                    dataset="receipts",
+                    row=row,
+                    column_map=receipt_map,
+                    entity_id=receipt_id,
+                    message=f"Receipt {receipt_id} from {supplier} arrived late.",
+                    recommended_action=(
+                        f"Follow up with {supplier} and check downstream impact for {receipt_id}."
+                    ),
+                )
+            )
+
+    incidents = tables.get("incidents", pd.DataFrame())
+    incident_map = build_column_map(incidents) if not incidents.empty else {}
+    if not incidents.empty:
+        status_col = incident_map.get("status")
+        priority_col = incident_map.get("priority")
+        high_open = incidents[
+            _status_mask(incidents, status_col, "open")
+            & _status_mask(incidents, priority_col, "high")
+        ]
+        for _, row in high_open.iterrows():
+            incident_id = _field_value(row, incident_map, "incident_id")
+            issues.append(
+                _issue_record(
+                    issue_type="high_open_incident",
+                    severity="critical",
+                    dataset="incidents",
+                    row=row,
+                    column_map=incident_map,
+                    entity_id=incident_id,
+                    message=f"High-priority incident {incident_id} is open.",
+                    recommended_action=f"Assign owner and resolve incident {incident_id} today.",
+                )
+            )
+
+    return sorted(issues, key=_issue_sort_key)
+
+
+def _field_value(row: pd.Series, column_map: dict[str, str], field: str) -> Any:
+    column = column_map.get(field)
+    if column is None or column not in row:
+        return ""
+    value = row[column]
+    if pd.isna(value):
+        return ""
+    return value
+
+
+def _issue_record(
+    issue_type: str,
+    severity: str,
+    dataset: str,
+    row: pd.Series,
+    column_map: dict[str, str],
+    entity_id: Any,
+    message: str,
+    recommended_action: str,
+) -> dict[str, Any]:
+    return {
+        "severity": severity,
+        "issue_type": issue_type,
+        "dataset": dataset,
+        "source_file": row.get("_source_file", ""),
+        "source_row": int(row.get("_source_row", 0) or 0),
+        "entity_id": entity_id,
+        "article_id": _field_value(row, column_map, "article_id"),
+        "shipment_id": _field_value(row, column_map, "shipment_id"),
+        "receipt_id": _field_value(row, column_map, "receipt_id"),
+        "incident_id": _field_value(row, column_map, "incident_id"),
+        "description": _field_value(row, column_map, "description"),
+        "quantity": _field_value(row, column_map, "quantity"),
+        "min_stock": _field_value(row, column_map, "min_stock"),
+        "status": _field_value(row, column_map, "status"),
+        "location": _field_value(row, column_map, "location"),
+        "destination": _field_value(row, column_map, "destination"),
+        "supplier": _field_value(row, column_map, "supplier"),
+        "message": message,
+        "recommended_action": recommended_action,
+    }
+
+
+def _issue_sort_key(issue: dict[str, Any]) -> tuple[int, str, int]:
+    severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    return (
+        severity_order.get(str(issue.get("severity")), 9),
+        str(issue.get("source_file", "")),
+        int(issue.get("source_row") or 0),
+    )
 
 
 def _calculate_metrics(

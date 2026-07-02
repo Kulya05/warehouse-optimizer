@@ -25,6 +25,7 @@ Ollama itself is free to install and many local models are free to run, subject 
 - Rule-based issue detection before any AI generation.
 - Local Ollama generation with offline fallback.
 - Streamlit UI with upload, file type override, metrics, report preview, and download.
+- Full deterministic issue export with source file, source row, severity, and recommended action.
 - CLI mode for repeatable demos and batch runs.
 
 ## Architecture
@@ -46,6 +47,7 @@ llm_client.py           optionally asks local Ollama to write the briefing
     |
     v
 report_generator.py     deterministic TXT/Markdown report output
+issue_exporter.py       full XLSX issue export with source rows
 ```
 
 ## Project Structure
@@ -60,6 +62,7 @@ operations_briefing/
 ├── data_processor.py
 ├── llm_client.py
 ├── report_generator.py
+├── issue_exporter.py
 ├── sample_data/
 ├── sample_data_universal/
 ├── sample_data_large/
@@ -149,6 +152,16 @@ The deterministic processor detects:
 - Pending shipments: status similar to `pending`
 - Late receipts: `actual_date > expected_date`
 - Critical incidents: open status and high priority
+
+Every detected issue can be exported with:
+
+- source file;
+- source row;
+- issue type;
+- severity;
+- entity ID;
+- human-readable message;
+- recommended action.
 
 It also calculates:
 

@@ -25,6 +25,7 @@ Rules:
 - Keep the briefing under 300 words.
 - Use numbers, not vague descriptions.
 - Do not invent facts that are not present in the processed summary.
+- When mentioning a specific issue, include source file and row if provided.
 """
 
 
